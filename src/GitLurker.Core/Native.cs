@@ -41,6 +41,12 @@ public static class Native
     [DllImport("Kernel32.dll")]
     public static extern bool QueryFullProcessImageName([In] IntPtr hProcess, [In] uint dwFlags, [Out] StringBuilder lpExeName, [In, Out] ref uint lpdwSize);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr GetModuleHandle(string moduleName);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool TerminateProcess(IntPtr processHandle, uint exitCode);
+
     public enum VirtualKeyStates : int
     {
         VK_LBUTTON = 0x01,

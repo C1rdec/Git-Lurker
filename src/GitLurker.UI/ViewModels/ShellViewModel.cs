@@ -1,7 +1,6 @@
 ﻿namespace GitLurker.UI.ViewModels;
 
 using System;
-using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
@@ -27,7 +26,8 @@ public class ShellViewModel : Screen, IHandle<CloseMessage>, IHandle<PatronMessa
 
     private static readonly Robot Robot = new();
     private static readonly string DefaultWaterMark = "Search";
-    private Window _parent;
+    private Task _inputHookInitialization = Task.CompletedTask;
+    private Task<bool> _shutdownTask;
     private SettingsFile _settingsFile;
     private ThemeService _themeService;
     private PatreonService _patronService;
@@ -354,34 +354,19 @@ public class ShellViewModel : Screen, IHandle<CloseMessage>, IHandle<PatronMessa
         Updating = true;
 
         await _updateManager.Update();
-
-        Execute.OnUIThread(async () =>
-        {
-            _parent.Close();
-            await TryCloseAsync();
-
-            Process.GetCurrentProcess().Close();
-        });
+        await Close();
     }
 
-    public async void Close()
+    public async Task Close()
     {
-        _keyboardService?.Dispose();
-        _mouseService?.Dispose();
-
-        HotkeyManager.Current.Remove("Open");
-        HotkeyManager.Current.Remove("OpenDevToys");
-
-        foreach (var snippet in _settingsFile.Entity.Snippets)
+        if (await CanCloseAsync(CancellationToken.None))
         {
-            HotkeyManager.Current.Remove(snippet.Id.ToString());
+            Application.Current.Shutdown();
         }
-
-        await _settingsViewModel.TryCloseAsync();
-
-        _parent.Close();
-        await TryCloseAsync();
     }
+
+    public override Task<bool> CanCloseAsync(CancellationToken cancellationToken)
+        => _shutdownTask ??= PrepareToCloseAsync();
 
     public async void OpenPatreon()
     {
@@ -411,6 +396,8 @@ public class ShellViewModel : Screen, IHandle<CloseMessage>, IHandle<PatronMessa
     {
         if (disposing)
         {
+            _updateManager.UpdateRequested -= UpdateManager_UpdateRequested;
+            _eventAggregator.Unsubscribe(this);
             _console.OnExecute -= Console_OnExecute;
             _consoleService.ShowRequested -= ConsoleService_ShowRequested;
 
@@ -423,6 +410,7 @@ public class ShellViewModel : Screen, IHandle<CloseMessage>, IHandle<PatronMessa
             _keyboardService.NextTabPressed -= KeyboardService_NextTabPressed;
             _keyboardService.EnterLongPressed -= KeyboardService_EnterLongPressed;
             _keyboardService?.Dispose();
+            _mouseService?.Dispose();
             _gameLibraryViewModel?.Dispose();
         }
     }
@@ -438,13 +426,48 @@ public class ShellViewModel : Screen, IHandle<CloseMessage>, IHandle<PatronMessa
             _dpiY = source.CompositionTarget.TransformToDevice.M22;
         }
 
-        await Task.Delay(200);
-        await _keyboardService.InstallAsync();
-        await _mouseService.InstallAsync();
+        _inputHookInitialization = InstallInputHooksAsync();
+        await _inputHookInitialization;
 
-        // Needs to be done after Winook
-        ShowInTaskBar = false;
-        HideFromAltTab(View);
+        if (_shutdownTask == null)
+        {
+            // Needs to be done after Winook
+            ShowInTaskBar = false;
+            HideFromAltTab(View);
+        }
+    }
+
+    private async Task InstallInputHooksAsync()
+    {
+        await Task.Delay(200);
+        if (_shutdownTask == null)
+        {
+            await _keyboardService.InstallAsync();
+        }
+
+        if (_shutdownTask == null)
+        {
+            await _mouseService.InstallAsync();
+        }
+    }
+
+    private async Task<bool> PrepareToCloseAsync()
+    {
+        _settingsFile.OnFileSaved -= OnSettingsSave;
+        _searchDebouncer.Reset();
+        HotkeyManager.Current.Remove("Open");
+        HotkeyManager.Current.Remove("OpenDevToys");
+
+        foreach (var snippet in _settingsFile.Entity.Snippets)
+        {
+            HotkeyManager.Current.Remove(snippet.Id.ToString());
+        }
+
+        await _inputHookInitialization;
+
+        // Winook waits for its input callbacks, which can be waiting on the UI dispatcher.
+        await Task.Run(Dispose);
+        return true;
     }
 
     private static void SetHotkey(Hotkey hotkey, System.Action callback, string name)
@@ -597,7 +620,7 @@ public class ShellViewModel : Screen, IHandle<CloseMessage>, IHandle<PatronMessa
 
     private void HideFromAltTab(Window view)
     {
-        _parent = new Window
+        var owner = new Window
         {
             Top = -100,
             Left = -100,
@@ -609,9 +632,9 @@ public class ShellViewModel : Screen, IHandle<CloseMessage>, IHandle<PatronMessa
             ShowInTaskbar = false,
         };
 
-        _parent.Show();
-        view.Owner = _parent;
-        _parent.Hide();
+        owner.Show();
+        view.Owner = owner;
+        owner.Hide();
     }
 
     private void OnSettingsSave(object sender, Settings e)
